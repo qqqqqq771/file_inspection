@@ -1,3 +1,4 @@
+using FileInspection.Filtering;
 using FileInspection.Models;
 using FileInspection.Processes;
 using Microsoft.Diagnostics.Tracing;
@@ -21,6 +22,12 @@ public sealed class MonitorStatistics
 
     public int EventsLost { get; internal set; }
 
+    /// <summary>监视开始时已打开、从句柄表读取到名称的注册表项数量；未监视注册表或尚未读取完成时为 null。</summary>
+    public int? PreopenedKeys { get; internal set; }
+
+    /// <summary>读取这些项名称的用时。</summary>
+    public TimeSpan? PreopenedKeysDuration { get; internal set; }
+
     public string? LastError { get; private set; }
 
     public long Skipped(SkipReason reason) => Interlocked.Read(ref _skipped[(int)reason]);
@@ -39,8 +46,9 @@ public sealed class MonitorStatistics
 }
 
 /// <summary>
-/// 基于实时 ETW 会话的文件/文件夹创建监视器：
-/// Microsoft-Windows-Kernel-File 的 CreateNewFile 事件提供创建动作，
+/// 基于实时 ETW 会话的创建监视器：
+/// Microsoft-Windows-Kernel-File 的 CreateNewFile 事件提供文件/文件夹的新建，
+/// Microsoft-Windows-Kernel-Registry 的 CreateKey / SetValueKey 事件提供注册表项的新建和值的写入，
 /// Microsoft-Windows-Kernel-Process 的进程启动/退出事件用于把 PID 映射到进程。
 /// 需要管理员权限。
 /// </summary>
@@ -49,12 +57,22 @@ public sealed class EtwCreationMonitor
     public const string SessionName = "FileInspection-CreateMonitor";
 
     private readonly CreationEventMapper _mapper;
+    private readonly RegistryEventMapper? _registry;
+    private readonly MonitorTargets _targets;
     private readonly ProcessCache _processes;
     private readonly Action<CreationRecord> _sink;
 
-    public EtwCreationMonitor(CreationEventMapper mapper, ProcessCache processes, Action<CreationRecord> sink)
+    /// <param name="registry">为 null 时不监视注册表。</param>
+    public EtwCreationMonitor(
+        CreationEventMapper mapper,
+        RegistryEventMapper? registry,
+        MonitorTargets targets,
+        ProcessCache processes,
+        Action<CreationRecord> sink)
     {
         _mapper = mapper;
+        _registry = registry;
+        _targets = registry is null ? targets & ~MonitorTargets.Registry : targets;
         _processes = processes;
         _sink = sink;
     }
@@ -79,9 +97,29 @@ public sealed class EtwCreationMonitor
         var parser = new RegisteredTraceEventParser(session.Source);
         parser.All += OnEvent;
 
-        // 先启用进程事件，确保后续文件事件到达前已能识别新启动的进程
+        // 先启用进程事件，确保后续事件到达前已能识别新启动的进程
         session.EnableProvider(KernelProviders.KernelProcess, TraceEventLevel.Informational, KernelProviders.KernelProcessKeywordProcess);
-        session.EnableProvider(KernelProviders.KernelFile, TraceEventLevel.Verbose, KernelProviders.KernelFileKeywordCreateNewFile);
+        if ((_targets & MonitorTargets.Files) != 0)
+        {
+            session.EnableProvider(KernelProviders.KernelFile, TraceEventLevel.Verbose, KernelProviders.KernelFileKeywordCreateNewFile);
+        }
+
+        if ((_targets & MonitorTargets.Registry) != 0)
+        {
+            // 即使只记录新建项，也需要 OpenKey / CloseKey 来确定相对路径所基于的项
+            ulong keywords = KernelProviders.KernelRegistryKeywordCreateKey
+                | KernelProviders.KernelRegistryKeywordOpenKey
+                | KernelProviders.KernelRegistryKeywordCloseKey;
+            if ((_targets & MonitorTargets.RegistryValues) != 0)
+            {
+                keywords |= KernelProviders.KernelRegistryKeywordSetValueKey;
+            }
+
+            session.EnableProvider(KernelProviders.KernelRegistry, TraceEventLevel.Verbose, keywords);
+
+            // 事件已开始记录：此后打开/关闭的项都能看到，再读取此前已打开的项
+            _registry?.StartPreload();
+        }
 
         using var registration = token.Register(() =>
         {
@@ -113,7 +151,11 @@ public sealed class EtwCreationMonitor
     {
         try
         {
-            if (data.ProviderGuid == KernelProviders.KernelFile)
+            if (data.ProviderGuid == KernelProviders.KernelRegistry)
+            {
+                OnRegistryEvent(data);
+            }
+            else if (data.ProviderGuid == KernelProviders.KernelFile)
             {
                 if ((int)data.ID == KernelProviders.EventCreateNewFile)
                 {
@@ -159,6 +201,75 @@ public sealed class EtwCreationMonitor
 
         // 文件创建是同步 IRP，事件在发起线程的上下文中记录，因此事件头中的 PID 就是发起进程
         var record = _mapper.Map(data.ProcessID, data.TimeStamp.ToUniversalTime(), createOptions, fileName, out var reason);
+        if (record is null)
+        {
+            Statistics.OnSkipped(reason);
+            return;
+        }
+
+        Statistics.OnRecorded();
+        _sink(record);
+    }
+
+    private unsafe void OnRegistryEvent(TraceEvent data)
+    {
+        if (_registry is null)
+        {
+            return;
+        }
+
+        DateTime timeUtc = data.TimeStamp.ToUniversalTime();
+        if (_registry.Advance(timeUtc))
+        {
+            Statistics.PreopenedKeys = _registry.PreloadedKeyCount;
+            Statistics.PreopenedKeysDuration = _registry.PreloadDuration;
+        }
+
+        // 直接读取事件数据（不复制、不按名称动态解析）：OpenKey / CloseKey 每秒可能有上万条
+        var payload = new ReadOnlySpan<byte>((void*)data.DataStart, data.EventDataLength);
+        int pointerSize = data.PointerSize;
+        switch ((int)data.ID)
+        {
+            case KernelProviders.EventRegistryCreateKey or KernelProviders.EventRegistryOpenKey:
+                if (!RegistryEventPayload.TryParseKeyOpen(payload, pointerSize, out var opened))
+                {
+                    return;
+                }
+
+                string? name = _registry.OnKeyOpened(data.ProcessID, opened);
+                if ((int)data.ID == KernelProviders.EventRegistryCreateKey
+                    && opened.Succeeded
+                    && opened.Disposition == KernelProviders.RegCreatedNewKey
+                    && (_targets & MonitorTargets.RegistryKeys) != 0)
+                {
+                    Statistics.OnReceived();
+                    Emit(_registry.MapCreatedKey(data.ProcessID, timeUtc, name, out var keyReason), keyReason);
+                }
+
+                break;
+
+            case KernelProviders.EventRegistrySetValueKey:
+                if ((_targets & MonitorTargets.RegistryValues) != 0
+                    && RegistryEventPayload.TryParseValueSet(payload, pointerSize, out var written)
+                    && written.Succeeded)
+                {
+                    Statistics.OnReceived();
+                    Emit(_registry.MapValueSet(data.ProcessID, timeUtc, written, out var valueReason), valueReason);                }
+
+                break;
+
+            case KernelProviders.EventRegistryCloseKey:
+                if (RegistryEventPayload.TryReadKeyObject(payload, pointerSize, out ulong keyObject))
+                {
+                    _registry.OnKeyClosed(data.ProcessID, keyObject);
+                }
+
+                break;
+        }
+    }
+
+    private void Emit(CreationRecord? record, SkipReason reason)
+    {
         if (record is null)
         {
             Statistics.OnSkipped(reason);

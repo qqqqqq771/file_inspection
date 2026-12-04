@@ -10,8 +10,8 @@ public sealed class RecordFilter
 
     public List<WildcardPattern> Paths { get; } = [];
 
-    /// <summary>null 表示文件和文件夹都包含。</summary>
-    public bool? IsDirectory { get; set; }
+    /// <summary>记录类型；为空表示全部类型。</summary>
+    public HashSet<RecordKind> Kinds { get; } = [];
 
     public HashSet<ExistenceStatus> Statuses { get; } = [];
 
@@ -25,7 +25,7 @@ public sealed class RecordFilter
     public (GroupKey Key, GroupMode Mode)? Group { get; set; }
 
     public bool IsEmpty =>
-        Processes.Count == 0 && Paths.Count == 0 && IsDirectory is null && Statuses.Count == 0
+        Processes.Count == 0 && Paths.Count == 0 && Kinds.Count == 0 && Statuses.Count == 0
         && SinceUtc is null && UntilUtc is null && ProcessId is null && Group is null;
 }
 
@@ -53,7 +53,13 @@ public sealed class ProcessGroupSummary
 
     public long Total { get; set; }
 
+    public long Files { get; set; }
+
     public long Directories { get; set; }
+
+    public long RegistryKeys { get; set; }
+
+    public long RegistryValues { get; set; }
 
     public long Exists { get; set; }
 
@@ -71,7 +77,13 @@ public sealed class ProcessGroupSummary
 
     public DateTime LastUtc { get; set; }
 
-    public long Files => Total - Directories;
+    public long CountOf(RecordKind kind) => kind switch
+    {
+        RecordKind.File => Files,
+        RecordKind.Directory => Directories,
+        RecordKind.RegistryKey => RegistryKeys,
+        _ => RegistryValues,
+    };
 
     public long CountOf(ExistenceStatus status) => status switch
     {
@@ -101,9 +113,12 @@ public sealed class GroupAccumulator(GroupMode mode)
 
         var s = group.Summary;
         s.Total++;
-        if (record.IsDirectory)
+        switch (record.Kind)
         {
-            s.Directories++;
+            case RecordKind.File: s.Files++; break;
+            case RecordKind.Directory: s.Directories++; break;
+            case RecordKind.RegistryKey: s.RegistryKeys++; break;
+            default: s.RegistryValues++; break;
         }
 
         switch (record.Status)

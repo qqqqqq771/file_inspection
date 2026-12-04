@@ -180,7 +180,7 @@ public static class CommandSpecs
             {
                 Name = "monitor",
                 ValueOptions = ["--include", "--exclude", "--process", "--exclude-process", "--duration"],
-                Flags = ["--include-streams", "--quiet"],
+                Flags = ["--include-streams", "--quiet", "--no-files", "--no-registry", "--no-values"],
             },
             ["list"] = new() { Name = "list", ValueOptions = [.. FilterOptions, "--by", "--limit"], Flags = ["--summary"] },
             ["verify"] = new() { Name = "verify", ValueOptions = [.. FilterOptions, "--by", "--show"] },

@@ -14,6 +14,12 @@ public enum SkipReason
     AlternateStream,
     PathFiltered,
     ProcessFiltered,
+
+    /// <summary>无法确定注册表项的名称（例如内核组件的句柄，或监视开始前打开、已关闭的句柄）。</summary>
+    UnknownKey,
+
+    /// <summary>同一进程实例重复写入同一个注册表值。</summary>
+    DuplicateWrite,
 }
 
 /// <summary>把一条 CreateNewFile 事件转换为记录，并应用过滤规则。与 ETW 解耦，便于测试。</summary>
@@ -94,7 +100,7 @@ public sealed class CreationEventMapper
             ProcessName = process.Name,
             ProcessPath = process.ImagePath ?? "",
             ProcessStartUtc = process.StartTimeUtc,
-            IsDirectory = CreateOptionsInfo.IsDirectory(createOptions),
+            Kind = CreateOptionsInfo.IsDirectory(createOptions) ? RecordKind.Directory : RecordKind.File,
             Path = path,
             DevicePath = devicePath,
             CreateOptions = createOptions,

@@ -23,6 +23,29 @@ internal static class KernelProviders
 
     /// <summary>ProcessStop（字段含 ProcessID）。</summary>
     public const int EventProcessStop = 2;
+
+    /// <summary>Microsoft-Windows-Kernel-Registry</summary>
+    public static readonly Guid KernelRegistry = new("70eb4f03-c1de-4f73-a051-33d13d5413bd");
+
+    public const ulong KernelRegistryKeywordCloseKey = 0x1;
+    public const ulong KernelRegistryKeywordSetValueKey = 0x100;
+    public const ulong KernelRegistryKeywordCreateKey = 0x1000;
+    public const ulong KernelRegistryKeywordOpenKey = 0x2000;
+
+    /// <summary>CreateKey（字段：BaseObject, KeyObject, Status, Disposition, BaseName, RelativeName）。</summary>
+    public const int EventRegistryCreateKey = 1;
+
+    /// <summary>OpenKey（字段同 CreateKey）。</summary>
+    public const int EventRegistryOpenKey = 2;
+
+    /// <summary>SetValueKey（字段：KeyObject, Status, Type, DataSize, KeyName, ValueName, ...）。</summary>
+    public const int EventRegistrySetValueKey = 5;
+
+    /// <summary>CloseKey（字段：KeyObject, Status, KeyName）。</summary>
+    public const int EventRegistryCloseKey = 13;
+
+    /// <summary>CreateKey 的 Disposition：REG_CREATED_NEW_KEY（新建）；REG_OPENED_EXISTING_KEY = 2 为打开已有项。</summary>
+    public const uint RegCreatedNewKey = 1;
 }
 
 /// <summary>NtCreateFile CreateOptions 的解析。</summary>

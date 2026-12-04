@@ -14,10 +14,16 @@ public sealed class MonitorSession
 {
     private readonly EtwCreationMonitor _monitor;
     private readonly RecordPipeline _pipeline;
+    private readonly KeyObjectResolver? _keyResolver;
 
     /// <param name="filter">过滤规则。会在末尾追加一条排除数据库自身文件的规则。</param>
     public MonitorSession(RecordStore store, MonitorFilter filter, Action<CreationRecord>? onRecord, Action<Exception>? onWriteError)
     {
+        if (filter.Targets == MonitorTargets.None)
+        {
+            throw new ArgumentException("没有选择要监视的内容（文件、注册表项、注册表值至少选一项）。", nameof(filter));
+        }
+
         // 不记录数据库自身及其 -wal / -shm / -journal 文件，避免在其他实例运行 verify 时产生自我记录
         filter.ExcludePaths.Add(WildcardPattern.ForPath(store.DatabasePath + "*"));
         Filter = filter;
@@ -27,8 +33,15 @@ public sealed class MonitorSession
         Processes.SeedFromRunningProcesses();
 
         var mapper = new CreationEventMapper(Resolver, Processes, filter, Environment.ProcessId);
+        RegistryEventMapper? registry = null;
+        if (filter.Monitors(MonitorTargets.Registry))
+        {
+            _keyResolver = KeyObjectResolver.TryCreate();
+            registry = new RegistryEventMapper(Processes, filter, Environment.ProcessId, RegistryPath.CurrentUserSid, _keyResolver);
+        }
+
         _pipeline = new RecordPipeline(store, onRecord, onWriteError);
-        _monitor = new EtwCreationMonitor(mapper, Processes, _pipeline.Post);
+        _monitor = new EtwCreationMonitor(mapper, registry, filter.Targets, Processes, _pipeline.Post);
     }
 
     public MonitorFilter Filter { get; }
@@ -41,6 +54,12 @@ public sealed class MonitorSession
 
     /// <summary>已写入数据库的记录数。</summary>
     public long Written => _pipeline.Written;
+
+    /// <summary>
+    /// 能否解析监视开始前就已打开的注册表项（需要句柄表中的对象地址）。
+    /// 为 false 时这些项上的写入会因"键名未知"而跳过。只在监视注册表时有意义。
+    /// </summary>
+    public bool CanResolvePreopenedKeys => _keyResolver is not null;
 
     /// <summary>
     /// 在专用后台线程上运行 ETW 会话，直到 <paramref name="token"/> 取消；
@@ -59,6 +78,7 @@ public sealed class MonitorSession
         }
         finally
         {
+            _keyResolver?.Dispose();
             await _pipeline.CompleteAsync().ConfigureAwait(false);
         }
     }

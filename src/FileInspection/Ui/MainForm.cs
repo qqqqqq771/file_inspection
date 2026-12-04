@@ -27,6 +27,7 @@ internal sealed class MainForm : Form
     private static readonly Color ReplacedColor = Color.FromArgb(150, 40, 170);
     private static readonly Color InaccessibleColor = Color.FromArgb(185, 110, 0);
     private static readonly Color DirectoryColor = Color.FromArgb(0, 95, 175);
+    private static readonly Color RegistryColor = Color.FromArgb(0, 120, 120);
     private static readonly Color RunningColor = Color.FromArgb(0, 140, 60);
     private static readonly Color PendingColor = Color.FromArgb(200, 120, 0);
 
@@ -41,6 +42,17 @@ internal sealed class MainForm : Form
         ("已不存在或已被替换", [ExistenceStatus.Missing, ExistenceStatus.Replaced]),
     ];
 
+    private static readonly (string Label, RecordKind[] Kinds)[] TypeChoices =
+    [
+        ("全部类型", []),
+        ("文件", [RecordKind.File]),
+        ("文件夹", [RecordKind.Directory]),
+        ("注册表项", [RecordKind.RegistryKey]),
+        ("注册表值", [RecordKind.RegistryValue]),
+        ("文件和文件夹", [RecordKind.File, RecordKind.Directory]),
+        ("注册表项和值", [RecordKind.RegistryKey, RecordKind.RegistryValue]),
+    ];
+
     private static readonly (string Label, TimeSpan? Within)[] TimeChoices =
     [
         ("全部时间", null),
@@ -51,13 +63,17 @@ internal sealed class MainForm : Form
     ];
 
     private static readonly string[] GroupColumnNames =
-        ["进程", "记录", "文件", "文件夹", "存在", "已不存在", "已被替换", "无法确认", "未验证", "最近创建", "程序路径"];
+        ["进程", "记录", "文件", "文件夹", "注册表项", "注册表值", "存在", "已不存在", "已被替换", "无法确认", "未验证", "最近记录", "程序路径"];
 
-    private static readonly int[] GroupColumnWidths = [230, 64, 64, 64, 64, 72, 72, 72, 64, 112, 420];
+    private static readonly int[] GroupColumnWidths = [230, 64, 64, 64, 72, 72, 64, 72, 72, 72, 64, 112, 420];
+
+    /// <summary>分组表中右对齐的数字列。</summary>
+    private const int FirstCountColumn = 1;
+    private const int LastCountColumn = 10;
 
     private static readonly string[] RecordColumnNames = ["时间", "类型", "状态", "进程", "PID", "路径", "验证时间"];
 
-    private static readonly int[] RecordColumnWidths = [148, 56, 72, 150, 64, 660, 148];
+    private static readonly int[] RecordColumnWidths = [148, 72, 72, 150, 64, 660, 148];
 
     private readonly string _databasePath;
     private readonly string _settingsPath;
@@ -333,12 +349,12 @@ internal sealed class MainForm : Form
         _processBox.Width = 170;
         _processBox.PlaceholderText = "如 chrome, explorer";
         _pathBox.Width = 290;
-        _pathBox.PlaceholderText = @"如 D:\work 或 *\Downloads\*";
+        _pathBox.PlaceholderText = @"如 D:\work、*\Downloads\* 或 HKCU\Software";
 
-        _typeCombo.Items.AddRange(new object[] { "全部类型", "文件", "文件夹" });
+        _typeCombo.Items.AddRange(TypeChoices.Select(c => (object)c.Label).ToArray());
         _statusCombo.Items.AddRange(StatusChoices.Select(c => (object)c.Label).ToArray());
         _timeCombo.Items.AddRange(TimeChoices.Select(c => (object)c.Label).ToArray());
-        _typeCombo.Width = 90;
+        _typeCombo.Width = 120;
         _statusCombo.Width = 150;
         _timeCombo.Width = 110;
         _typeCombo.SelectedIndex = 0;
@@ -349,7 +365,7 @@ internal sealed class MainForm : Form
         var reset = new Button { Text = "清空筛选", AutoSize = true };
         var tips = new ToolTip();
         tips.SetToolTip(_processBox, "进程名或完整路径，可用逗号分隔多个；支持 * 和 ?。按 Enter 筛选");
-        tips.SetToolTip(_pathBox, "不含通配符时匹配该路径及其下所有内容；多个用分号分隔。按 Enter 筛选");
+        tips.SetToolTip(_pathBox, "文件路径或注册表路径（HKLM\\…、HKCU\\…）；不含通配符时匹配该路径及其下所有内容；多个用分号分隔。按 Enter 筛选");
 
         foreach (var box in new[] { _processBox, _pathBox })
         {
@@ -398,7 +414,10 @@ internal sealed class MainForm : Form
 
         foreach (var (name, index) in GroupColumnNames.Select((n, i) => (n, i)))
         {
-            _groupList.Columns.Add(name, GroupColumnWidths[index], index is >= 1 and <= 8 ? HorizontalAlignment.Right : HorizontalAlignment.Left);
+            _groupList.Columns.Add(
+                name,
+                GroupColumnWidths[index],
+                index is >= FirstCountColumn and <= LastCountColumn ? HorizontalAlignment.Right : HorizontalAlignment.Left);
         }
 
         foreach (var (name, index) in RecordColumnNames.Select((n, i) => (n, i)))
@@ -465,6 +484,9 @@ internal sealed class MainForm : Form
             }
 
             open.Enabled = byProcess.Enabled = byFolder.Enabled = count == 1;
+            bool registry = count == 1 && SelectedRecords() is [{ IsRegistry: true }];
+            open.Text = registry ? "在注册表编辑器中打开" : "打开所在位置";
+            byFolder.Text = registry ? "只看此注册表项下" : "只看此文件夹下";
             verify.Text = count == 1 ? "验证此记录" : $"验证所选 {count} 条记录";
             verify.Enabled = _verifyCts is null;
             delete.Text = count == 1 ? "删除此记录…" : $"删除所选 {count} 条记录…";
@@ -626,7 +648,7 @@ internal sealed class MainForm : Form
     private RecordQuery CurrentQuery() => new(
         _processBox.Text,
         _pathBox.Text,
-        _typeCombo.SelectedIndex switch { 1 => false, 2 => true, _ => null },
+        TypeChoices[Math.Max(0, _typeCombo.SelectedIndex)].Kinds,
         StatusChoices[Math.Max(0, _statusCombo.SelectedIndex)].Statuses,
         TimeChoices[Math.Max(0, _timeCombo.SelectedIndex)].Within);
 
@@ -893,7 +915,10 @@ internal sealed class MainForm : Form
     {
         Key = default,
         Total = groups.Sum(g => g.Total),
+        Files = groups.Sum(g => g.Files),
         Directories = groups.Sum(g => g.Directories),
+        RegistryKeys = groups.Sum(g => g.RegistryKeys),
+        RegistryValues = groups.Sum(g => g.RegistryValues),
         Exists = groups.Sum(g => g.Exists),
         Missing = groups.Sum(g => g.Missing),
         Replaced = groups.Sum(g => g.Replaced),
@@ -915,6 +940,8 @@ internal sealed class MainForm : Form
         AddCount(item, s.Total, null);
         AddCount(item, s.Files, null);
         AddCount(item, s.Directories, null);
+        AddCount(item, s.RegistryKeys, null);
+        AddCount(item, s.RegistryValues, null);
         AddCount(item, s.Exists, ExistsColor);
         AddCount(item, s.Missing, MissingColor);
         AddCount(item, s.Replaced, ReplacedColor);
@@ -953,10 +980,14 @@ internal sealed class MainForm : Form
             ToolTipText = r.Path,
         };
 
-        var type = item.SubItems.Add(ReportPrinter.TypeLabel(r.IsDirectory));
+        var type = item.SubItems.Add(ReportPrinter.TypeLabel(r.Kind));
         if (r.IsDirectory)
         {
             type.ForeColor = DirectoryColor;
+        }
+        else if (r.IsRegistry)
+        {
+            type.ForeColor = RegistryColor;
         }
 
         item.SubItems.Add(r.Status.ToLabel()).ForeColor = StatusColor(r.Status);
@@ -1028,7 +1059,7 @@ internal sealed class MainForm : Form
     {
         Comparison<CreationRecord> compare = _sortColumn switch
         {
-            1 => (a, b) => a.IsDirectory.CompareTo(b.IsDirectory),
+            1 => (a, b) => a.Kind.CompareTo(b.Kind),
             2 => (a, b) => a.Status.CompareTo(b.Status),
             3 => (a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.ProcessName, b.ProcessName),
             4 => (a, b) => a.ProcessId.CompareTo(b.ProcessId),
@@ -1182,9 +1213,21 @@ internal sealed class MainForm : Form
         _monitorStartedAt = DateTime.Now;
         SetMonitorState(MonitorState.Running);
         var session = Volatile.Read(ref _session);
-        ShowMessage(session is null
-            ? "监视已开始。"
-            : $"监视已开始：已识别 {session.Resolver.Mappings.Count} 个卷、{session.Processes.Count} 个进程，范围：{_settings.DescribeScope()}");
+        if (session is null)
+        {
+            ShowMessage("监视已开始。");
+            return;
+        }
+
+        string text = $"监视已开始：已识别 {session.Resolver.Mappings.Count} 个卷、{session.Processes.Count} 个进程，范围：{_settings.DescribeScope()}";
+        if (session.Filter.Monitors(MonitorTargets.Registry) && !session.CanResolvePreopenedKeys)
+        {
+            ShowError(text + "。注意：无法读取系统句柄表，监视开始前已打开的注册表项上的写入将无法识别。");
+        }
+        else
+        {
+            ShowMessage(text);
+        }
     }
 
     private void StopMonitoring()
@@ -1230,7 +1273,7 @@ internal sealed class MainForm : Form
         else if (session is not null)
         {
             var stats = session.Statistics;
-            string text = $"监视已停止：运行 {DateTime.Now - _monitorStartedAt:hh\\:mm\\:ss}，收到创建事件 {stats.Received:N0} 条，写入 {session.Written:N0} 条";
+            string text = $"监视已停止：运行 {DateTime.Now - _monitorStartedAt:hh\\:mm\\:ss}，收到事件 {stats.Received:N0} 条，写入 {session.Written:N0} 条";
             if (!stoppedByUser)
             {
                 text += "（ETW 会话被其他程序停止）";
@@ -1599,7 +1642,14 @@ internal sealed class MainForm : Form
     {
         if (SelectedRecords() is [var record])
         {
-            OpenInExplorer(record.Path);
+            if (record.IsRegistry)
+            {
+                OpenInRegistryEditor(record);
+            }
+            else
+            {
+                OpenInExplorer(record.Path);
+            }
         }
     }
 
@@ -1626,10 +1676,18 @@ internal sealed class MainForm : Form
     {
         if (SelectedRecords() is [var record])
         {
-            _pathBox.Text = Path.GetDirectoryName(record.Path) ?? record.Path;
+            _pathBox.Text = ContainerOf(record);
             OnViewChanged();
         }
     }
+
+    /// <summary>记录所在的文件夹或注册表项：文件/文件夹/项为上一级，值为所在的项。</summary>
+    internal static string ContainerOf(CreationRecord record) => record.Kind switch
+    {
+        RecordKind.RegistryValue => RegistryPath.KeyPathOf(record),
+        RecordKind.RegistryKey => RegistryPath.Parent(record.Path) ?? record.Path,
+        _ => Path.GetDirectoryName(record.Path) ?? record.Path,
+    };
 
     private void CopyText(string text)
     {
@@ -1683,6 +1741,57 @@ internal sealed class MainForm : Form
 
     private static void StartExplorer(string arguments) =>
         Process.Start(new ProcessStartInfo("explorer.exe", arguments) { UseShellExecute = true })?.Dispose();
+
+    private const string RegeditSettingsKey = @"Software\Microsoft\Windows\CurrentVersion\Applets\Regedit";
+
+    /// <summary>
+    /// 在注册表编辑器中定位到记录所在的项（值记录定位到所在的项）；项已不存在时定位到最近的上级。
+    /// 注册表编辑器启动时会打开 LastKey 指向的项，因此先写入 LastKey，再用 -m 启动一个新实例。
+    /// </summary>
+    private void OpenInRegistryEditor(CreationRecord record)
+    {
+        string? native = record.DevicePath;
+        while (native is not null && RegistryProbe.Probe(native, null).Kind == ProbeKind.NotFound)
+        {
+            int last = native.LastIndexOf('\\');
+            native = last > RegistryPath.UserRoot.Length ? native[..last] : null;
+        }
+
+        string? longForm = native is null ? null : RegistryPath.ToLongForm(RegistryPath.ToFriendly(native));
+        if (longForm is null)
+        {
+            ShowError("该注册表路径无法在注册表编辑器中打开：" + record.Path);
+            return;
+        }
+
+        try
+        {
+            using (var settings = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RegeditSettingsKey))
+            {
+                // 沿用现有 LastKey 的根节点名称（不同语言的系统分别是 "Computer"、"计算机" 等）
+                string? previous = settings.GetValue("LastKey") as string;
+                int rootEnd = previous?.IndexOf(@"\HKEY_", StringComparison.OrdinalIgnoreCase) ?? -1;
+                string computer = rootEnd > 0 ? previous![..rootEnd] : "Computer";
+                settings.SetValue("LastKey", computer + "\\" + longForm);
+            }
+
+            Process.Start(new ProcessStartInfo("regedit.exe", "-m") { UseShellExecute = true })?.Dispose();
+            string target = RegistryPath.ToFriendly(native!);
+            string keyPath = record.Kind == RecordKind.RegistryValue ? RegistryPath.KeyPathOf(record) : record.Path;
+            if (!string.Equals(target, keyPath, StringComparison.OrdinalIgnoreCase))
+            {
+                ShowMessage($"“{keyPath}”已不存在，已定位到最近的上级项 {target}。");
+            }
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            // 用户在 UAC 提示中选择了"否"
+        }
+        catch (Exception ex) when (ex is Win32Exception or UnauthorizedAccessException or System.Security.SecurityException or IOException)
+        {
+            ShowError("无法打开注册表编辑器：" + ex.Message);
+        }
+    }
 
     // ───────────────────────────── 辅助 ─────────────────────────────
 

@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using FileInspection.Paths;
 
 namespace FileInspection.Filtering;
 
@@ -44,9 +45,13 @@ public sealed class WildcardPattern
     /// <summary>不含通配符的路径模式：匹配自身及其子路径。</summary>
     public bool IsPrefix { get; }
 
+    /// <summary>
+    /// 路径模式。注册表路径会规范化为记录中使用的形式
+    /// （HKEY_LOCAL_MACHINE → HKLM，当前用户的 HKU\&lt;SID&gt; → HKCU 等）。
+    /// </summary>
     public static WildcardPattern ForPath(string pattern)
     {
-        string normalized = pattern.Trim().Trim('"').Replace('/', '\\');
+        string normalized = RegistryPath.NormalizeUserInput(pattern.Trim().Trim('"').Replace('/', '\\'));
         if (normalized.Length > 1)
         {
             normalized = normalized.TrimEnd('\\');

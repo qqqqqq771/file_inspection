@@ -29,6 +29,9 @@ internal sealed class UiSettings
 
     public bool IncludeStreams { get; set; }
 
+    /// <summary>要监视的内容：文件/文件夹、注册表项、注册表值。</summary>
+    public MonitorTargets Targets { get; set; } = MonitorTargets.All;
+
     public GroupMode GroupMode { get; set; } = GroupMode.Image;
 
     public bool AutoRefresh { get; set; } = true;
@@ -66,12 +69,17 @@ internal sealed class UiSettings
     }
 
     public MonitorFilter ToMonitorFilter() =>
-        MonitorFilter.Create(IncludePaths, ExcludePaths, IncludeProcesses, ExcludeProcesses, IncludeStreams);
+        MonitorFilter.Create(IncludePaths, ExcludePaths, IncludeProcesses, ExcludeProcesses, IncludeStreams, Targets);
 
-    /// <summary>监视范围的简短描述，例如"全部路径和进程"或"仅路径 2 项，排除进程 1 项"。</summary>
+    /// <summary>监视范围的简短描述，例如"全部路径和进程"或"仅注册表，仅路径 2 项，排除进程 1 项"。</summary>
     public string DescribeScope()
     {
         var parts = new List<string>();
+        if (Targets != MonitorTargets.All)
+        {
+            parts.Add("仅" + DescribeTargets(Targets));
+        }
+
         if (IncludePaths.Count > 0)
         {
             parts.Add($"仅路径 {IncludePaths.Count} 项");
@@ -92,7 +100,7 @@ internal sealed class UiSettings
             parts.Add($"排除进程 {ExcludeProcesses.Count} 项");
         }
 
-        if (IncludeStreams)
+        if (IncludeStreams && (Targets & MonitorTargets.Files) != 0)
         {
             parts.Add("含备用数据流");
         }
@@ -117,7 +125,40 @@ internal sealed class UiSettings
             settings.GroupMode = GroupMode.Image;
         }
 
+        settings.Targets &= MonitorTargets.All;
+        if (settings.Targets == MonitorTargets.None)
+        {
+            settings.Targets = MonitorTargets.All;
+        }
+
         return settings;
+    }
+
+    /// <summary>例如"文件、注册表项"。</summary>
+    internal static string DescribeTargets(MonitorTargets targets)
+    {
+        if ((targets & MonitorTargets.Registry) == MonitorTargets.Registry && (targets & MonitorTargets.Files) == 0)
+        {
+            return "注册表";
+        }
+
+        var parts = new List<string>();
+        if ((targets & MonitorTargets.Files) != 0)
+        {
+            parts.Add("文件");
+        }
+
+        if ((targets & MonitorTargets.RegistryKeys) != 0)
+        {
+            parts.Add("注册表项");
+        }
+
+        if ((targets & MonitorTargets.RegistryValues) != 0)
+        {
+            parts.Add("注册表值");
+        }
+
+        return string.Join("、", parts);
     }
 
     internal static List<string> Clean(IEnumerable<string?>? values) =>

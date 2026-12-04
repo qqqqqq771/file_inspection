@@ -40,7 +40,7 @@ public class CliTests
             now);
 
         Assert.Equal(2, filter.Processes.Count);
-        Assert.True(filter.IsDirectory);
+        Assert.Equal(RecordKind.Directory, Assert.Single(filter.Kinds));
         Assert.Equal(new[] { ExistenceStatus.Missing, ExistenceStatus.Replaced }, filter.Statuses.OrderBy(s => s));
         Assert.Equal(now.AddHours(-2).ToUniversalTime(), filter.SinceUtc);
         Assert.Equal(42, filter.ProcessId);

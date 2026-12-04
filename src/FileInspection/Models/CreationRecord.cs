@@ -1,6 +1,6 @@
 namespace FileInspection.Models;
 
-/// <summary>一次文件或文件夹创建事件。</summary>
+/// <summary>一次文件/文件夹/注册表项的新建，或一次注册表值的写入。</summary>
 public sealed class CreationRecord
 {
     public long Id { get; set; }
@@ -19,15 +19,28 @@ public sealed class CreationRecord
     /// <summary>进程启动时间（UTC），用于区分 PID 复用。</summary>
     public DateTime? ProcessStartUtc { get; init; }
 
-    public bool IsDirectory { get; init; }
+    public RecordKind Kind { get; init; }
 
-    /// <summary>显示用路径：能解析时为 Win32 路径（C:\...），否则为原始 NT 路径。</summary>
+    public bool IsDirectory => Kind == RecordKind.Directory;
+
+    public bool IsRegistry => Kind.IsRegistry();
+
+    /// <summary>
+    /// 显示用路径。文件：能解析时为 Win32 路径（C:\...），否则为原始 NT 路径；
+    /// 注册表：HKLM\... / HKCU\... / HKU\... 形式，值记录为"项路径\值名称"（默认值显示为"(默认)"）。
+    /// </summary>
     public string Path { get; init; } = "";
 
-    /// <summary>ETW 报告的原始 NT 设备路径（\Device\HarddiskVolume3\...）。</summary>
+    /// <summary>
+    /// ETW 报告的原始 NT 路径。文件为 \Device\HarddiskVolume3\...；
+    /// 注册表为所在项的 \REGISTRY\MACHINE\... 路径（不含值名称），验证时使用。
+    /// </summary>
     public string DevicePath { get; init; } = "";
 
-    /// <summary>NtCreateFile 的 CreateOptions，高 8 位为 CreateDisposition。</summary>
+    /// <summary>注册表值的名称（默认值为空字符串）；其他类型为 null。</summary>
+    public string? ValueName { get; init; }
+
+    /// <summary>NtCreateFile 的 CreateOptions，高 8 位为 CreateDisposition。注册表记录为 0。</summary>
     public uint CreateOptions { get; init; }
 
     public ExistenceStatus Status { get; set; }

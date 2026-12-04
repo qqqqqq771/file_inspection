@@ -22,9 +22,9 @@ public static partial class FilterParsing
             filter.Paths.Add(WildcardPattern.ForPath(path));
         }
 
-        if (args.Get("--type") is { } type)
+        foreach (string type in SplitList(args.GetAll("--type")))
         {
-            filter.IsDirectory = ParseType(type);
+            filter.Kinds.UnionWith(ParseType(type));
         }
 
         foreach (string status in SplitList(args.GetAll("--status")))
@@ -49,12 +49,9 @@ public static partial class FilterParsing
         return filter;
     }
 
-    public static bool ParseType(string text) => text.Trim().ToLowerInvariant() switch
-    {
-        "file" or "f" or "文件" => false,
-        "dir" or "directory" or "folder" or "d" or "文件夹" or "目录" => true,
-        _ => throw new CliException($"--type 只能是 file 或 dir，实际为“{text}”"),
-    };
+    public static RecordKind[] ParseType(string text) => RecordKindExtensions.TryParse(text, out var kinds)
+        ? kinds
+        : throw new CliException($"无法识别的类型“{text}”，可用：file、dir、key、value、reg（注册表项和值）、fs（文件和文件夹）");
 
     public static GroupMode ParseGroupMode(string? text) => text?.Trim().ToLowerInvariant() switch
     {

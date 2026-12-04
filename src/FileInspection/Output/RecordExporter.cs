@@ -27,7 +27,7 @@ public static class RecordExporter
     {
         // 带 BOM 的 UTF-8，Excel 打开中文不乱码
         using var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true), leaveOpen: true);
-        writer.WriteLine("id,时间,进程,PID,进程路径,进程启动时间,类型,路径,状态,验证时间,设备路径,CreateDisposition");
+        writer.WriteLine("id,时间,进程,PID,进程路径,进程启动时间,类型,路径,值名称,状态,验证时间,NT 路径,CreateDisposition");
         long count = 0;
         foreach (var r in records)
         {
@@ -39,12 +39,13 @@ public static class RecordExporter
                 r.ProcessId.ToString(),
                 r.ProcessPath,
                 r.ProcessStartUtc is { } ps ? Local(ps) : "",
-                r.IsDirectory ? "文件夹" : "文件",
+                r.Kind.ToLabel(),
                 r.Path,
+                r.ValueName ?? "",
                 r.Status.ToLabel(),
                 r.VerifiedUtc is { } v ? Local(v) : "",
                 r.DevicePath,
-                CreateOptionsInfo.DispositionName(r.CreateOptions),
+                Disposition(r),
             ];
             writer.WriteLine(string.Join(",", cells.Select(EscapeCsv)));
             count++;
@@ -80,10 +81,20 @@ public static class RecordExporter
                 writer.WriteNull("processStartUtc");
             }
 
+            writer.WriteString("kind", r.Kind.ToDbValue());
             writer.WriteBoolean("isDirectory", r.IsDirectory);
             writer.WriteString("path", r.Path);
+            if (r.ValueName is { } valueName)
+            {
+                writer.WriteString("valueName", valueName);
+            }
+            else
+            {
+                writer.WriteNull("valueName");
+            }
+
             writer.WriteString("devicePath", r.DevicePath);
-            writer.WriteString("createDisposition", CreateOptionsInfo.DispositionName(r.CreateOptions));
+            writer.WriteString("createDisposition", Disposition(r));
             writer.WriteString("status", r.Status.ToDbValue());
             if (r.VerifiedUtc is { } v)
             {
@@ -101,6 +112,9 @@ public static class RecordExporter
         writer.WriteEndArray();
         return count;
     }
+
+    /// <summary>文件的 CreateDisposition；注册表记录没有此信息。</summary>
+    private static string Disposition(CreationRecord r) => r.IsRegistry ? "" : CreateOptionsInfo.DispositionName(r.CreateOptions);
 
     private static string Local(DateTime utc) => utc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss.fff");
 

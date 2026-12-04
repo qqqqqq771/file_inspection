@@ -33,7 +33,7 @@ public sealed class SharedServicesTests : IDisposable
         ProcessId = pid,
         ProcessName = name,
         ProcessPath = @"C:\Apps\" + name,
-        IsDirectory = isDirectory,
+        Kind = isDirectory ? RecordKind.Directory : RecordKind.File,
         Path = path,
         DevicePath = @"\Device\HarddiskVolume9\" + Path.GetFileName(path),
     };

@@ -8,16 +8,17 @@ namespace FileInspection.Ui;
 internal sealed record RecordQuery(
     string ProcessText,
     string PathText,
-    bool? IsDirectory,
+    IReadOnlyList<RecordKind> Kinds,
     IReadOnlyList<ExistenceStatus> Statuses,
     TimeSpan? Within)
 {
-    public static RecordQuery Empty { get; } = new("", "", null, [], null);
+    public static RecordQuery Empty { get; } = new("", "", [], [], null);
 
     /// <summary>进程可用逗号分隔多个，路径可用分号分隔多个；语义与命令行 --process / --path 相同。</summary>
     public RecordFilter ToFilter(DateTime nowUtc)
     {
-        var filter = new RecordFilter { IsDirectory = IsDirectory };
+        var filter = new RecordFilter();
+        filter.Kinds.UnionWith(Kinds);
         foreach (string process in Split(ProcessText, ','))
         {
             filter.Processes.Add(ProcessPattern.Parse(process));

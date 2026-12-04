@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Runtime.ExceptionServices;
 using System.Windows.Forms;
+using FileInspection.Filtering;
 using FileInspection.Models;
 using FileInspection.Storage;
 using FileInspection.Ui;
@@ -56,7 +57,7 @@ public sealed class UiTests : IDisposable
         ProcessName = name,
         ProcessPath = @"C:\Apps\" + name,
         ProcessStartUtc = T0.AddHours(-1).AddSeconds(pid),
-        IsDirectory = isDirectory,
+        Kind = isDirectory ? RecordKind.Directory : RecordKind.File,
         Path = path,
         DevicePath = @"\Device\HarddiskVolume3" + path[2..],
         Status = status,
@@ -231,14 +232,14 @@ public sealed class UiTests : IDisposable
     public void QueryBuildsRecordFilter()
     {
         var now = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
-        var query = new RecordQuery("chrome, C:\\Apps\\*", @"D:\a; ""D:\b""; ", true, [ExistenceStatus.Missing], TimeSpan.FromHours(1));
+        var query = new RecordQuery("chrome, C:\\Apps\\*", @"D:\a; ""D:\b""; ", [RecordKind.Directory], [ExistenceStatus.Missing], TimeSpan.FromHours(1));
 
         var filter = query.ToFilter(now);
 
         Assert.Equal(2, filter.Processes.Count);
         Assert.True(filter.Processes[1].MatchesPath);
         Assert.Equal(new[] { @"D:\a", @"D:\b" }, filter.Paths.Select(p => p.Pattern));
-        Assert.True(filter.IsDirectory);
+        Assert.Equal(RecordKind.Directory, Assert.Single(filter.Kinds));
         Assert.Equal(ExistenceStatus.Missing, Assert.Single(filter.Statuses));
         Assert.Equal(now.AddHours(-1), filter.SinceUtc);
         Assert.True(RecordQuery.Empty.ToFilter(now).IsEmpty);
@@ -264,5 +265,108 @@ public sealed class UiTests : IDisposable
     {
         var summary = new Verification.VerificationSummary();
         Assert.StartsWith("验证完成：0 条", MainForm.DescribeVerification(summary));
+    }
+
+    private static CreationRecord MakeRegistry(string name, int pid, int minute, RecordKind kind, string path, string? valueName = null) => new()
+    {
+        TimeUtc = T0.AddMinutes(minute),
+        ProcessId = pid,
+        ProcessName = name,
+        ProcessPath = @"C:\Apps\" + name,
+        Kind = kind,
+        Path = path,
+        DevicePath = @"\REGISTRY\MACHINE\SOFTWARE\Vendor",
+        ValueName = valueName,
+    };
+
+    [Fact]
+    public void FiltersByRecordKind()
+    {
+        Seed();
+        using (var store = new RecordStore(DatabasePath))
+        {
+            store.Insert(
+            [
+                MakeRegistry("setup.exe", 40, 6, RecordKind.RegistryKey, @"HKLM\SOFTWARE\Vendor"),
+                MakeRegistry("setup.exe", 40, 7, RecordKind.RegistryValue, @"HKLM\SOFTWARE\Vendor\Path", "Path"),
+                MakeRegistry("setup.exe", 40, 8, RecordKind.RegistryValue, @"HKLM\SOFTWARE\Vendor\(默认)", ""),
+            ]);
+        }
+
+        RunSta(() =>
+        {
+            using var form = new MainForm(DatabasePath, SettingsPath, isElevated: false);
+            form.RefreshNowForTest();
+            Assert.Equal(8, form.RecordsForTest.Count);
+            var setup = form.GroupsForTest.Single(g => g.Key.ProcessName == "setup.exe");
+            Assert.Equal((0, 0, 1, 2), (setup.Files, setup.Directories, setup.RegistryKeys, setup.RegistryValues));
+
+            form.SetFilterForTest("", "", typeIndex: 3); // 注册表项
+            form.RefreshNowForTest();
+            Assert.Equal(RecordKind.RegistryKey, Assert.Single(form.RecordsForTest).Kind);
+
+            form.SetFilterForTest("", "", typeIndex: 4); // 注册表值
+            form.RefreshNowForTest();
+            Assert.Equal(2, form.RecordsForTest.Count);
+
+            form.SetFilterForTest("", "", typeIndex: 5); // 文件和文件夹
+            form.RefreshNowForTest();
+            Assert.Equal(5, form.RecordsForTest.Count);
+
+            form.SetFilterForTest("", "", typeIndex: 6); // 注册表项和值
+            form.RefreshNowForTest();
+            Assert.All(form.RecordsForTest, r => Assert.True(r.IsRegistry));
+
+            // 路径筛选可以用长形式
+            form.SetFilterForTest("", @"HKEY_LOCAL_MACHINE\SOFTWARE\Vendor");
+            form.RefreshNowForTest();
+            Assert.Equal(3, form.RecordsForTest.Count);
+        });
+    }
+
+    [Fact]
+    public void FindsContainerOfRecords()
+    {
+        Assert.Equal(@"C:\Users\me", MainForm.ContainerOf(Make("a.exe", 1, 0, @"C:\Users\me\a.txt")));
+        Assert.Equal(@"HKLM\SOFTWARE", MainForm.ContainerOf(MakeRegistry("a.exe", 1, 0, RecordKind.RegistryKey, @"HKLM\SOFTWARE\Vendor")));
+        Assert.Equal(@"HKLM\SOFTWARE\Vendor", MainForm.ContainerOf(MakeRegistry("a.exe", 1, 0, RecordKind.RegistryValue, @"HKLM\SOFTWARE\Vendor\(默认)", "")));
+    }
+
+    [Fact]
+    public void SettingsKeepMonitorTargets()
+    {
+        var settings = new UiSettings { Targets = MonitorTargets.Registry, IncludeStreams = true };
+        settings.Save(SettingsPath);
+        var loaded = UiSettings.Load(SettingsPath);
+        Assert.Equal(MonitorTargets.Registry, loaded.Targets);
+        Assert.Equal("仅注册表", loaded.DescribeScope()); // 不监视文件时不提备用数据流
+        Assert.Equal(MonitorTargets.Registry, loaded.ToMonitorFilter().Targets);
+        Assert.Equal("仅文件、注册表项", new UiSettings { Targets = MonitorTargets.Files | MonitorTargets.RegistryKeys }.DescribeScope());
+
+        // 旧版设置文件没有 Targets：默认全部；无效值也恢复为全部
+        File.WriteAllText(SettingsPath, "{\"IncludePaths\": [\"D:\\\\a\"]}");
+        Assert.Equal(MonitorTargets.All, UiSettings.Load(SettingsPath).Targets);
+        File.WriteAllText(SettingsPath, "{\"Targets\": 0}");
+        Assert.Equal(MonitorTargets.All, UiSettings.Load(SettingsPath).Targets);
+    }
+
+    [Fact]
+    public void SettingsDialogEditsTargets()
+    {
+        RunSta(() =>
+        {
+            var settings = new UiSettings { Targets = MonitorTargets.Files | MonitorTargets.RegistryKeys };
+            using var dialog = new MonitorSettingsForm(settings, monitoring: false);
+            Assert.Equal(MonitorTargets.Files | MonitorTargets.RegistryKeys, dialog.SelectedTargets);
+            Assert.True(dialog.CanAccept);
+
+            dialog.SetTargetsForTest(MonitorTargets.None);
+            Assert.False(dialog.CanAccept); // 至少选一项
+
+            dialog.SetTargetsForTest(MonitorTargets.RegistryValues);
+            Assert.True(dialog.CanAccept);
+            dialog.ApplyTo(settings);
+            Assert.Equal(MonitorTargets.RegistryValues, settings.Targets);
+        });
     }
 }

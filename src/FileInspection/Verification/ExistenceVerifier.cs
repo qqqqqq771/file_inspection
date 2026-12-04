@@ -46,7 +46,8 @@ public static class FileProbe
 
 /// <summary>
 /// 判断记录的对象是否仍存在。
-/// 同一路径如果已被删除后重新创建（创建时间明显晚于记录时间），或类型变了，判定为"已被替换"。
+/// 文件/文件夹：同一路径如果已被删除后重新创建（创建时间明显晚于记录时间），或类型变了，判定为"已被替换"。
+/// 注册表项/值：只判断是否存在（注册表不记录创建时间）。
 /// 一次验证中相同路径只检查一次。
 /// </summary>
 public sealed class ExistenceVerifier
@@ -55,14 +56,26 @@ public sealed class ExistenceVerifier
     public static readonly TimeSpan CreationTimeTolerance = TimeSpan.FromSeconds(2);
 
     private readonly Func<string, ProbeResult> _probe;
+    private readonly Func<string, string?, ProbeResult> _registryProbe;
     private readonly Dictionary<string, ProbeResult> _cache = new(StringComparer.OrdinalIgnoreCase);
 
-    public ExistenceVerifier(Func<string, ProbeResult>? probe = null) => _probe = probe ?? FileProbe.Probe;
+    /// <param name="probe">检查文件路径（测试中可替换）。</param>
+    /// <param name="registryProbe">检查注册表项（NT 路径）或值（测试中可替换）。</param>
+    public ExistenceVerifier(Func<string, ProbeResult>? probe = null, Func<string, string?, ProbeResult>? registryProbe = null)
+    {
+        _probe = probe ?? FileProbe.Probe;
+        _registryProbe = registryProbe ?? RegistryProbe.Probe;
+    }
 
     public int ProbedPathCount => _cache.Count;
 
     public ExistenceStatus Verify(CreationRecord record)
     {
+        if (record.IsRegistry)
+        {
+            return VerifyRegistry(record);
+        }
+
         string? probePath = PathUtil.GetProbePath(record.Path, record.DevicePath);
         if (probePath is null)
         {
@@ -76,6 +89,31 @@ public sealed class ExistenceVerifier
         }
 
         return Evaluate(record, result);
+    }
+
+    private ExistenceStatus VerifyRegistry(CreationRecord record)
+    {
+        if (!record.DevicePath.StartsWith('\\'))
+        {
+            return ExistenceStatus.Inaccessible;
+        }
+
+        string? valueName = record.Kind == RecordKind.RegistryValue ? record.ValueName ?? "" : null;
+
+        // 缓存键与文件路径区分开；值名称可能含 \，用不会出现在路径中的字符分隔
+        string cacheKey = valueName is null ? "reg:" + record.DevicePath : "reg:" + record.DevicePath + "\0" + valueName;
+        if (!_cache.TryGetValue(cacheKey, out var result))
+        {
+            result = _registryProbe(record.DevicePath, valueName);
+            _cache[cacheKey] = result;
+        }
+
+        return result.Kind switch
+        {
+            ProbeKind.NotFound => ExistenceStatus.Missing,
+            ProbeKind.Inaccessible => ExistenceStatus.Inaccessible,
+            _ => ExistenceStatus.Exists,
+        };
     }
 
     public static ExistenceStatus Evaluate(CreationRecord record, ProbeResult probe) => probe.Kind switch

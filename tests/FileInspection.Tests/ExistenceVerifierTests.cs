@@ -15,7 +15,7 @@ public sealed class ExistenceVerifierTests : IDisposable
     {
         Path = path,
         DevicePath = path,
-        IsDirectory = isDirectory,
+        Kind = isDirectory ? RecordKind.Directory : RecordKind.File,
         TimeUtc = timeUtc,
     };
 

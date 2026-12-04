@@ -11,6 +11,8 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <!-- P/Invoke 使用经典 DllImport，关闭"建议改用 LibraryImport"的提示 -->
     <NoWarn>$(NoWarn);SYSLIB1054</NoWarn>
+    <!-- 直接读取 ETW 事件数据（Kernel-Registry 的 OpenKey/CloseKey 事件量大，避免复制） -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

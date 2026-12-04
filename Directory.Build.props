@@ -1,0 +1,10 @@
+<Project>
+  <PropertyGroup>
+    <!--
+      本仓库使用 SHA-256 对象格式（git init \-\-object-format=sha256），
+      而 SourceLink 只接受 40 位的 SHA-1 提交哈希，启用时构建会报
+      "SourceRoot.RevisionId ... is not a valid commit hash"。
+    -->
+    <EnableSourceLink>false</EnableSourceLink>
+  </PropertyGroup>
+</Project>

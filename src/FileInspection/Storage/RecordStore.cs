@@ -9,10 +9,11 @@ namespace FileInspection.Storage;
 /// </summary>
 public sealed class RecordStore : IDisposable
 {
-    private const int SchemaVersion = 1;
+    /// <summary>1：初版（文件/文件夹）；2：增加 kind、value_name，支持注册表记录。</summary>
+    private const int SchemaVersion = 2;
 
     private const string Columns =
-        "id, time_utc, pid, process_name, process_path, process_start_utc, is_directory, path, device_path, create_options, status, verified_utc";
+        "id, time_utc, pid, process_name, process_path, process_start_utc, is_directory, path, device_path, create_options, status, verified_utc, kind, value_name";
 
     private readonly SqliteConnection _connection;
 
@@ -59,8 +60,8 @@ public sealed class RecordStore : IDisposable
         command.Transaction = transaction;
         command.CommandText = """
             INSERT INTO records (time_utc, pid, process_name, process_path, process_start_utc, is_directory,
-                                 path, device_path, create_options, status, verified_utc)
-            VALUES ($time, $pid, $name, $ppath, $pstart, $dir, $path, $dpath, $opts, $status, $verified)
+                                 path, device_path, create_options, status, verified_utc, kind, value_name)
+            VALUES ($time, $pid, $name, $ppath, $pstart, $dir, $path, $dpath, $opts, $status, $verified, $kind, $vname)
             RETURNING id;
             """;
 
@@ -75,6 +76,8 @@ public sealed class RecordStore : IDisposable
         var options = command.Parameters.Add("$opts", SqliteType.Integer);
         var status = command.Parameters.Add("$status", SqliteType.Text);
         var verified = command.Parameters.Add("$verified", SqliteType.Integer);
+        var kind = command.Parameters.Add("$kind", SqliteType.Text);
+        var valueName = command.Parameters.Add("$vname", SqliteType.Text);
 
         foreach (var record in records)
         {
@@ -89,6 +92,8 @@ public sealed class RecordStore : IDisposable
             options.Value = (long)record.CreateOptions;
             status.Value = record.Status.ToDbValue();
             verified.Value = record.VerifiedUtc is { } v ? (object)v.Ticks : DBNull.Value;
+            kind.Value = record.Kind.ToDbValue();
+            valueName.Value = record.ValueName is { } vn ? vn : DBNull.Value;
             record.Id = (long)command.ExecuteScalar()!;
         }
 
@@ -151,10 +156,11 @@ public sealed class RecordStore : IDisposable
         using var command = _connection.CreateCommand();
         command.CommandText = $"""
             SELECT process_name, process_path, {instanceColumns},
-                   COUNT(*), SUM(is_directory),
+                   COUNT(*), SUM(kind = 'dir'),
                    SUM(status = 'exists'), SUM(status = 'missing'), SUM(status = 'replaced'),
                    SUM(status = 'inaccessible'), SUM(status = 'unverified'),
-                   MIN(time_utc), MAX(time_utc), COUNT(DISTINCT pid)
+                   MIN(time_utc), MAX(time_utc), COUNT(DISTINCT pid),
+                   SUM(kind = 'file'), SUM(kind = 'key'), SUM(kind = 'value')
             FROM records{BuildWhere(filter, command, group: null)}
             GROUP BY process_name, process_path{instanceGroup}
             ORDER BY COUNT(*) DESC, process_name
@@ -181,6 +187,9 @@ public sealed class RecordStore : IDisposable
                 FirstUtc = new DateTime(reader.GetInt64(11), DateTimeKind.Utc),
                 LastUtc = new DateTime(reader.GetInt64(12), DateTimeKind.Utc),
                 DistinctProcessIds = reader.GetInt64(13),
+                Files = reader.GetInt64(14),
+                RegistryKeys = reader.GetInt64(15),
+                RegistryValues = reader.GetInt64(16),
             });
         }
 
@@ -245,45 +254,83 @@ public sealed class RecordStore : IDisposable
 
     private void EnsureSchema()
     {
-        using var versionCommand = _connection.CreateCommand();
-        versionCommand.CommandText = "PRAGMA user_version;";
-        long version = (long)versionCommand.ExecuteScalar()!;
-        if (version > SchemaVersion)
-        {
-            throw new InvalidOperationException($"数据库 {DatabasePath} 由更新版本的程序创建（结构版本 {version}），无法打开。");
-        }
-
+        long version = ReadUserVersion();
         if (version == SchemaVersion)
         {
             return;
         }
 
-        Execute($"""
-            CREATE TABLE IF NOT EXISTS records (
-                id                INTEGER PRIMARY KEY AUTOINCREMENT,
-                time_utc          INTEGER NOT NULL,
-                pid               INTEGER NOT NULL,
-                process_name      TEXT    NOT NULL,
-                process_path      TEXT    NOT NULL DEFAULT '',
-                process_start_utc INTEGER,
-                is_directory      INTEGER NOT NULL,
-                path              TEXT    NOT NULL,
-                device_path       TEXT    NOT NULL,
-                create_options    INTEGER NOT NULL,
-                status            TEXT    NOT NULL DEFAULT 'unverified',
-                verified_utc      INTEGER
-            );
-            CREATE INDEX IF NOT EXISTS ix_records_time    ON records(time_utc);
-            CREATE INDEX IF NOT EXISTS ix_records_process ON records(process_name, process_path);
-            CREATE INDEX IF NOT EXISTS ix_records_path    ON records(path);
-            CREATE INDEX IF NOT EXISTS ix_records_status  ON records(status);
-            PRAGMA user_version = {SchemaVersion};
-            """);
+        CheckNotNewer(version);
+
+        // BEGIN IMMEDIATE：两个进程同时打开旧数据库时，后一个等前一个升级完成后再读版本号，不会重复升级
+        using var transaction = _connection.BeginTransaction(deferred: false);
+        version = ReadUserVersion();
+        CheckNotNewer(version);
+        if (version == 0)
+        {
+            Execute("""
+                CREATE TABLE IF NOT EXISTS records (
+                    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+                    time_utc          INTEGER NOT NULL,
+                    pid               INTEGER NOT NULL,
+                    process_name      TEXT    NOT NULL,
+                    process_path      TEXT    NOT NULL DEFAULT '',
+                    process_start_utc INTEGER,
+                    is_directory      INTEGER NOT NULL,
+                    path              TEXT    NOT NULL,
+                    device_path       TEXT    NOT NULL,
+                    create_options    INTEGER NOT NULL,
+                    status            TEXT    NOT NULL DEFAULT 'unverified',
+                    verified_utc      INTEGER,
+                    kind              TEXT    NOT NULL DEFAULT 'file',
+                    value_name        TEXT
+                );
+                """, transaction);
+        }
+        else if (version == 1)
+        {
+            // 结构版本 1 → 2：增加记录类型和注册表值名称，原有记录按 is_directory 区分文件/文件夹
+            Execute("""
+                ALTER TABLE records ADD COLUMN kind TEXT NOT NULL DEFAULT 'file';
+                ALTER TABLE records ADD COLUMN value_name TEXT;
+                UPDATE records SET kind = 'dir' WHERE is_directory = 1;
+                """, transaction);
+        }
+
+        if (version < SchemaVersion)
+        {
+            Execute($"""
+                CREATE INDEX IF NOT EXISTS ix_records_time    ON records(time_utc);
+                CREATE INDEX IF NOT EXISTS ix_records_process ON records(process_name, process_path);
+                CREATE INDEX IF NOT EXISTS ix_records_path    ON records(path);
+                CREATE INDEX IF NOT EXISTS ix_records_status  ON records(status);
+                CREATE INDEX IF NOT EXISTS ix_records_kind    ON records(kind);
+                PRAGMA user_version = {SchemaVersion};
+                """, transaction);
+        }
+
+        transaction.Commit();
     }
 
-    private void Execute(string sql)
+    private long ReadUserVersion()
     {
         using var command = _connection.CreateCommand();
+        command.CommandText = "PRAGMA user_version;";
+        return (long)command.ExecuteScalar()!;
+    }
+
+    private void CheckNotNewer(long version)
+    {
+        if (version > SchemaVersion)
+        {
+            throw new InvalidOperationException($"数据库 {DatabasePath} 由更新版本的程序创建（结构版本 {version}），无法打开。");
+        }
+    }
+
+    private void Execute(string sql, SqliteTransaction? transaction = null)
+    {
+        using var command = _connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = sql;
         command.ExecuteNonQuery();
     }
@@ -308,12 +355,13 @@ public sealed class RecordStore : IDisposable
         ProcessName = reader.GetString(3),
         ProcessPath = reader.GetString(4),
         ProcessStartUtc = reader.IsDBNull(5) ? null : new DateTime(reader.GetInt64(5), DateTimeKind.Utc),
-        IsDirectory = reader.GetInt64(6) != 0,
         Path = reader.GetString(7),
         DevicePath = reader.GetString(8),
         CreateOptions = unchecked((uint)reader.GetInt64(9)),
         Status = ExistenceStatusExtensions.FromDbValue(reader.GetString(10)),
         VerifiedUtc = reader.IsDBNull(11) ? null : new DateTime(reader.GetInt64(11), DateTimeKind.Utc),
+        Kind = RecordKindExtensions.FromDbValue(reader.GetString(12)),
+        ValueName = reader.IsDBNull(13) ? null : reader.GetString(13),
     };
 
     /// <summary>把筛选条件转换为 WHERE 子句（参数化）。通配符模式转换为 LIKE ... ESCAPE '^'。</summary>
@@ -345,9 +393,9 @@ public sealed class RecordStore : IDisposable
             clauses.Add("(" + string.Join(" OR ", any) + ")");
         }
 
-        if (filter.IsDirectory is bool isDirectory)
+        if (filter.Kinds.Count > 0)
         {
-            clauses.Add($"is_directory = {Param(isDirectory ? 1 : 0)}");
+            clauses.Add($"kind IN ({string.Join(", ", filter.Kinds.Order().Select(k => Param(k.ToDbValue())))})");
         }
 
         if (filter.Statuses.Count > 0)

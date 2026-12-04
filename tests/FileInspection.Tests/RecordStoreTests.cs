@@ -36,7 +36,7 @@ public sealed class RecordStoreTests : IDisposable
         ProcessName = name,
         ProcessPath = processPath,
         ProcessStartUtc = T0.AddHours(-1).AddSeconds(seq),
-        IsDirectory = isDirectory,
+        Kind = isDirectory ? RecordKind.Directory : RecordKind.File,
         Path = path,
         DevicePath = @"\Device\HarddiskVolume3" + path[2..],
         CreateOptions = isDirectory ? 0x02000001u : 0x02000000u,
@@ -103,7 +103,7 @@ public sealed class RecordStoreTests : IDisposable
         byWildcard.Paths.Add(WildcardPattern.ForPath("*.pdf"));
         Assert.Equal(1, _store.Count(byWildcard));
 
-        var directories = new RecordFilter { IsDirectory = true };
+        var directories = new RecordFilter { Kinds = { RecordKind.Directory } };
         Assert.Equal(1, _store.Count(directories));
 
         var since = new RecordFilter { SinceUtc = T0.AddMinutes(2) };

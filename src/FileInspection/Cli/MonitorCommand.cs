@@ -10,9 +10,10 @@ public static class MonitorCommand
 {
     public static async Task<int> RunAsync(ParsedArgs args)
     {
+        var targets = ParseTargets(args);
         if (!EtwCreationMonitor.IsElevated())
         {
-            Console.Error.WriteLine("错误：监视内核文件事件需要管理员权限，请在“以管理员身份运行”的终端中执行 monitor。");
+            Console.Error.WriteLine("错误：监视内核事件需要管理员权限，请在“以管理员身份运行”的终端中执行 monitor。");
             Console.Error.WriteLine("（list / verify / export / clear 不需要管理员权限。）");
             return 2;
         }
@@ -22,7 +23,8 @@ public static class MonitorCommand
             args.GetAll("--exclude"),
             args.GetAll("--process"),
             args.GetAll("--exclude-process"),
-            args.Has("--include-streams"));
+            args.Has("--include-streams"),
+            targets);
         int? durationSeconds = args.GetInt("--duration", 1);
         bool quiet = args.Has("--quiet");
 
@@ -60,9 +62,14 @@ public static class MonitorCommand
             await session.RunAsync(
                 () =>
                 {
-                    Console.WriteLine($"开始监视文件/文件夹创建（已识别 {session.Resolver.Mappings.Count} 个卷，{session.Processes.Count} 个进程）");
+                    Console.WriteLine($"开始监视{DescribeTargets(targets)}（已识别 {session.Resolver.Mappings.Count} 个卷，{session.Processes.Count} 个进程）");
                     Console.WriteLine($"数据库：{store.DatabasePath}");
                     PrintFilterSummary(filter);
+                    if (filter.Monitors(MonitorTargets.Registry) && !session.CanResolvePreopenedKeys)
+                    {
+                        Console.WriteLine("提示：无法读取系统句柄表，监视开始前已打开的注册表项上的写入将无法识别项名称。");
+                    }
+
                     Console.WriteLine(durationSeconds is int s ? $"将在 {s} 秒后自动停止，或按 Ctrl+C 停止。" : "按 Ctrl+C 停止。");
                     Console.WriteLine();
                 },
@@ -75,6 +82,51 @@ public static class MonitorCommand
 
         PrintStatistics(session.Statistics, session.Written, DateTime.Now - startedAt);
         return 0;
+    }
+
+    /// <summary>--no-files / --no-registry / --no-values → 要监视的内容。</summary>
+    internal static MonitorTargets ParseTargets(ParsedArgs args)
+    {
+        var targets = MonitorTargets.All;
+        if (args.Has("--no-files"))
+        {
+            targets &= ~MonitorTargets.Files;
+        }
+
+        if (args.Has("--no-registry"))
+        {
+            targets &= ~MonitorTargets.Registry;
+        }
+
+        if (args.Has("--no-values"))
+        {
+            targets &= ~MonitorTargets.RegistryValues;
+        }
+
+        return targets == MonitorTargets.None
+            ? throw new CliException("--no-files 与 --no-registry 同时使用时没有可监视的内容。")
+            : targets;
+    }
+
+    internal static string DescribeTargets(MonitorTargets targets)
+    {
+        var parts = new List<string>();
+        if ((targets & MonitorTargets.Files) != 0)
+        {
+            parts.Add("文件/文件夹新建");
+        }
+
+        if ((targets & MonitorTargets.RegistryKeys) != 0)
+        {
+            parts.Add("注册表项新建");
+        }
+
+        if ((targets & MonitorTargets.RegistryValues) != 0)
+        {
+            parts.Add("注册表值写入");
+        }
+
+        return string.Join("、", parts);
     }
 
     private static void PrintFilterSummary(MonitorFilter filter)
@@ -104,8 +156,8 @@ public static class MonitorCommand
     private static void PrintLiveRecord(CreationRecord record)
     {
         Console.Write($"{record.TimeUtc.ToLocalTime():HH:mm:ss.fff}  ");
-        Console.ForegroundColor = record.IsDirectory ? ConsoleColor.Cyan : ConsoleColor.Gray;
-        Console.Write(TextWidth.PadRight(ReportPrinter.TypeLabel(record.IsDirectory), 6));
+        Console.ForegroundColor = ReportPrinter.KindColor(record.Kind);
+        Console.Write(TextWidth.PadRight(record.Kind.ToLabel(), ReportPrinter.KindLabelWidth));
         Console.ResetColor();
         Console.Write("  ");
         Console.ForegroundColor = ConsoleColor.Yellow;
@@ -118,12 +170,14 @@ public static class MonitorCommand
     {
         Console.WriteLine();
         Console.WriteLine($"监视结束，运行 {elapsed:hh\\:mm\\:ss}。");
-        Console.WriteLine($"  收到创建事件 {stats.Received} 条，记录 {stats.Recorded} 条，写入数据库 {written} 条");
+        Console.WriteLine($"  收到事件 {stats.Received} 条，记录 {stats.Recorded} 条，写入数据库 {written} 条");
 
         var skipped = new (SkipReason Reason, string Label)[]
         {
             (SkipReason.PathFiltered, "路径过滤"),
             (SkipReason.ProcessFiltered, "进程过滤"),
+            (SkipReason.DuplicateWrite, "重复写入同一注册表值"),
+            (SkipReason.UnknownKey, "注册表项名称未知"),
             (SkipReason.AlternateStream, "备用数据流"),
             (SkipReason.NonFileDevice, "非文件设备"),
             (SkipReason.SelfProcess, "本程序自身"),
@@ -133,6 +187,12 @@ public static class MonitorCommand
         if (parts.Count > 0)
         {
             Console.WriteLine("  跳过：" + string.Join("，", parts));
+        }
+
+        if (stats.PreopenedKeys is int preopened)
+        {
+            string duration = stats.PreopenedKeysDuration is { } d ? $"（用时 {d.TotalSeconds:0.0} 秒）" : "";
+            Console.WriteLine($"  监视开始时已打开的注册表项：读取到 {preopened} 个的名称{duration}");
         }
 
         if (stats.EventsLost > 0)

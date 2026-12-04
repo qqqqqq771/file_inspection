@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>FileInspection</AssemblyName>
+    <RootNamespace>FileInspection</RootNamespace>
+    <Version>0.1.0</Version>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- P/Invoke 使用经典 DllImport，关闭"建议改用 LibraryImport"的提示 -->
+    <NoWarn>$(NoWarn);SYSLIB1054</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="3.2.8" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="FileInspection.Tests" />
+  </ItemGroup>
+
+  <!--
+    构建时可选的 UI 面板（WinForms）：
+      dotnet build -c Release -p:EnableUI=true
+    不启用时 Ui\ 目录不参与编译，程序不依赖 Windows 桌面运行时。
+  -->
+  <PropertyGroup>
+    <EnableUI Condition="'$(EnableUI)' == ''">false</EnableUI>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(EnableUI)' == 'true'">
+    <UseWindowsForms>true</UseWindowsForms>
+    <DefineConstants>$(DefineConstants);ENABLE_UI</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(EnableUI)' == 'true'">
+    <!-- UI 代码显式 using，避免 WinForms 的全局 using 与现有代码（如 System.Threading.Timer）冲突 -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(EnableUI)' != 'true'">
+    <Compile Remove="Ui\**" />
+  </ItemGroup>
+
+</Project>
